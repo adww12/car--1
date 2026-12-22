@@ -1,0 +1,56 @@
+C51 COMPILER V9.54   MAIN                                                                  12/22/2026 15:44:34 PAGE 1   
+
+
+C51 COMPILER V9.54, COMPILATION OF MODULE MAIN
+OBJECT MODULE PLACED IN .\Objects\main.obj
+COMPILER INVOKED BY: C:\Keil_v5\C51\BIN\C51.EXE main.c OPTIMIZE(8,SPEED) BROWSE DEBUG OBJECTEXTEND PRINT(.\Listings\main
+                    -.lst) TABS(2) OBJECT(.\Objects\main.obj)
+
+line level    source
+
+   1          #include <REG52.H>
+   2          #include "motor.h"
+   3          #include "sensor.h"
+   4          #include "timer.h"
+   5          #include "control.h"
+   6          
+   7          void delay_ms(unsigned int ms)
+   8          {
+   9   1          unsigned int i, j;
+  10   1      
+  11   1          for (i = 0; i < ms; i++)
+  12   1              for (j = 0; j < 110; j++);
+  13   1      }
+  14          
+  15          /* 占用 INT0 中断向量，避免链接器把普通函数放到 0x0003 */
+  16          void int0_isr(void) interrupt 0
+  17          {
+  18   1      }
+  19          
+  20          void main(void)
+  21          {
+  22   1          motor_init();
+  23   1          sensor_init();
+  24   1          timer0_init();
+  25   1          control_init();
+  26   1      
+  27   1          while (1)
+  28   1          {
+  29   2              control_run();
+  30   2              delay_ms(3);
+  31   2          }
+  32   1      }
+
+
+MODULE INFORMATION:   STATIC OVERLAYABLE
+   CODE SIZE        =     57    ----
+   CONSTANT SIZE    =   ----    ----
+   XDATA SIZE       =   ----    ----
+   PDATA SIZE       =   ----    ----
+   DATA SIZE        =   ----    ----
+   IDATA SIZE       =   ----    ----
+   BIT SIZE         =   ----    ----
+END OF MODULE INFORMATION.
+
+
+C51 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)

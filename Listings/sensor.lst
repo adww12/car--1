@@ -1,0 +1,183 @@
+C51 COMPILER V9.54   SENSOR                                                                12/22/2026 16:33:26 PAGE 1   
+
+
+C51 COMPILER V9.54, COMPILATION OF MODULE SENSOR
+OBJECT MODULE PLACED IN .\Objects\sensor.obj
+COMPILER INVOKED BY: C:\Keil_v5\C51\BIN\C51.EXE sensor.c OPTIMIZE(8,SPEED) BROWSE DEBUG OBJECTEXTEND PRINT(.\Listings\se
+                    -nsor.lst) TABS(2) OBJECT(.\Objects\sensor.obj)
+
+line level    source
+
+   1          #include <REG52.H>
+   2          #include "sensor.h"
+   3          
+   4          /* 黑线电平：已经确认正确 */
+   5          #define BLACK_LEVEL 0
+   6          
+   7          /* 六路传感器 */
+   8          sbit S0 = P2^0;
+   9          sbit S1 = P2^1;
+  10          sbit S2 = P2^2;
+  11          sbit S3 = P2^3;
+  12          sbit S4 = P2^4;
+  13          sbit S5 = P2^5;
+  14          
+  15          /*
+  16           * 每一路保存最近三次采样
+  17           * bit0：最新采样
+  18           * bit1：上一次采样
+  19           * bit2：上上次采样
+  20           */
+  21          static unsigned char history[6];
+  22          
+  23          /* 上电后的采样计数，前两拍直接透传原始值 */
+  24          static unsigned char sample_count = 0;
+  25          
+  26          /* 初始化 */
+  27          void sensor_init(void)
+  28          {
+  29   1          unsigned char i;
+  30   1      
+  31   1          P2 |= 0x3F;
+  32   1      
+  33   1          for (i = 0; i < 6; i++)
+  34   1          {
+  35   2              history[i] = 0;
+  36   2          }
+  37   1      
+  38   1          sample_count = 0;
+  39   1      }
+  40          
+  41          /* 判断三次采样是否至少两次为黑线 */
+  42          static unsigned char majority_filter(unsigned char h)
+  43          {
+  44   1          if (((h & 0x03) == 0x03) ||
+  45   1              ((h & 0x05) == 0x05) ||
+  46   1              ((h & 0x06) == 0x06))
+  47   1          {
+  48   2              return 1;
+  49   2          }
+  50   1      
+  51   1          return 0;
+  52   1      }
+  53          
+  54          /* 读取六路传感器并进行滤波 */
+C51 COMPILER V9.54   SENSOR                                                                12/22/2026 16:33:26 PAGE 2   
+
+  55          unsigned char sensor_read(void)
+  56          {
+  57   1          unsigned char raw;
+  58   1          unsigned char value = 0;
+  59   1          unsigned char i;
+  60   1      
+  61   1          raw = 0;
+  62   1      
+  63   1          /* 统一转换：检测到黑线记为1 */
+  64   1          if (S0 == BLACK_LEVEL) raw |= 0x01;
+  65   1          if (S1 == BLACK_LEVEL) raw |= 0x02;
+  66   1          if (S2 == BLACK_LEVEL) raw |= 0x04;
+  67   1          if (S3 == BLACK_LEVEL) raw |= 0x08;
+  68   1          if (S4 == BLACK_LEVEL) raw |= 0x10;
+  69   1          if (S5 == BLACK_LEVEL) raw |= 0x20;
+  70   1      
+  71   1          if (sample_count < 3)
+  72   1              sample_count++;
+  73   1      
+  74   1          /* 每一路独立更新历史记录 */
+  75   1          for (i = 0; i < 6; i++)
+  76   1          {
+  77   2              history[i] <<= 1;
+  78   2      
+  79   2              if (raw & (1 << i))
+  80   2                  history[i] |= 0x01;
+  81   2      
+  82   2              history[i] &= 0x07;
+  83   2      
+  84   2              if (sample_count < 3)
+  85   2              {
+  86   3                  /* 前两拍直接透传，避免多数表决恒输出0 */
+  87   3                  if (raw & (1 << i))
+  88   3                      value |= (1 << i);
+  89   3              }
+  90   2              else if (majority_filter(history[i]))
+  91   2              {
+  92   3                  /* 多数表决 */
+  93   3                  value |= (1 << i);
+  94   3              }
+  95   2          }
+  96   1      
+  97   1          return value;
+  98   1      }
+  99          
+ 100          /*
+ 101           * 位置计算
+ 102           * 最左P2.5 = -500
+ 103           * 最右P2.0 = +500
+ 104           */
+ 105          bit sensor_position(unsigned char sensor_value, int *position)
+ 106          {
+ 107   1          int sum = 0;
+ 108   1          unsigned char count = 0;
+ 109   1      
+ 110   1          if (sensor_value & 0x20)
+ 111   1          {
+ 112   2              sum -= 500;
+ 113   2              count++;
+ 114   2          }
+ 115   1      
+ 116   1          if (sensor_value & 0x10)
+C51 COMPILER V9.54   SENSOR                                                                12/22/2026 16:33:26 PAGE 3   
+
+ 117   1          {
+ 118   2              sum -= 300;
+ 119   2              count++;
+ 120   2          }
+ 121   1      
+ 122   1          if (sensor_value & 0x08)
+ 123   1          {
+ 124   2              sum -= 100;
+ 125   2              count++;
+ 126   2          }
+ 127   1      
+ 128   1          if (sensor_value & 0x04)
+ 129   1          {
+ 130   2              sum += 100;
+ 131   2              count++;
+ 132   2          }
+ 133   1      
+ 134   1          if (sensor_value & 0x02)
+ 135   1          {
+ 136   2              sum += 300;
+ 137   2              count++;
+ 138   2          }
+ 139   1      
+ 140   1          if (sensor_value & 0x01)
+ 141   1          {
+ 142   2              sum += 500;
+ 143   2              count++;
+ 144   2          }
+ 145   1      
+ 146   1          if (count == 0)
+ 147   1          {
+ 148   2              *position = 0;
+ 149   2              return 0;
+ 150   2          }
+ 151   1      
+ 152   1          *position = sum / count;
+ 153   1      
+ 154   1          return 1;
+ 155   1      }
+
+
+MODULE INFORMATION:   STATIC OVERLAYABLE
+   CODE SIZE        =    375    ----
+   CONSTANT SIZE    =   ----    ----
+   XDATA SIZE       =   ----    ----
+   PDATA SIZE       =   ----    ----
+   DATA SIZE        =      7       8
+   IDATA SIZE       =   ----    ----
+   BIT SIZE         =   ----    ----
+END OF MODULE INFORMATION.
+
+
+C51 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)

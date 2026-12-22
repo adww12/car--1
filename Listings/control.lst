@@ -1,0 +1,443 @@
+C51 COMPILER V9.54   CONTROL                                                               12/22/2026 16:58:55 PAGE 1   
+
+
+C51 COMPILER V9.54, COMPILATION OF MODULE CONTROL
+OBJECT MODULE PLACED IN .\Objects\control.obj
+COMPILER INVOKED BY: C:\Keil_v5\C51\BIN\C51.EXE control.c OPTIMIZE(8,SPEED) BROWSE DEBUG OBJECTEXTEND PRINT(.\Listings\c
+                    -ontrol.lst) TABS(2) OBJECT(.\Objects\control.obj)
+
+line level    source
+
+   1          
+   2          #include "control.h"
+   3          #include "sensor.h"
+   4          #include "motor.h"
+   5          
+   6          /* ===== 速度 ===== */
+   7          #define BASE_SPEED          17
+   8          #define CURVE_SPEED         16
+   9          #define SHARP_SPEED         15
+  10          
+  11          /* 允许内侧轮反转，急弯才能转过去 */
+  12          #define MIN_SPEED          -24
+  13          #define MAX_SPEED           38
+  14          
+  15          /* ===== PD ===== */
+  16          #define KP                  10
+  17          #define KD                   4
+  18          #define MAX_CORRECTION      40
+  19          
+  20          /* ===== 平滑 ===== */
+  21          #define CORRECTION_SLEW      8
+  22          #define MOTOR_SLEW           6
+  23          
+  24          /* ===== 弯道阈值 ===== */
+  25          #define CURVE_THRESHOLD    120
+  26          #define SHARP_THRESHOLD   300
+  27          
+  28          /* ===== 丢线保护 ===== */
+  29          #define LOST_HOLD_COUNT     2
+  30          #define LOST_FORWARD_LIMIT 40
+  31          #define LOST_SEARCH_LIMIT 180
+  32          
+  33          /* 直道丢线：慢速直行找线；有方向丢线：原地转向找线 */
+  34          #define LOST_FORWARD_SPEED  20
+  35          #define SEARCH_INNER       -20
+  36          #define SEARCH_OUTER        34
+  37          
+  38          /* ===== Y 字左支：左转进入 ===== */
+  39          #define Y_TURN_TIME        200
+  40          #define Y_TURN_MIN          25
+  41          #define Y_TURN_INNER       -22
+  42          #define Y_TURN_OUTER        30
+  43          #define Y_FOLLOW_TIME      240
+  44          
+  45          /* ===== 状态 ===== */
+  46          static int filtered_position = 0;
+  47          static int previous_position = 0;
+  48          static int applied_correction = 0;
+  49          
+  50          static int current_left_speed = 0;
+  51          static int current_right_speed = 0;
+  52          
+  53          static signed char last_side = 0;
+  54          static int last_clean_position = 0;
+C51 COMPILER V9.54   CONTROL                                                               12/22/2026 16:58:55 PAGE 2   
+
+  55          
+  56          static unsigned char filter_ready = 0;
+  57          static unsigned char lost_count = 0;
+  58          static unsigned char searching = 0;
+  59          
+  60          static unsigned char y_turn_timer = 0;
+  61          static unsigned char y_follow_timer = 0;
+  62          
+  63          
+  64          /* ===== 绝对值 ===== */
+  65          static int abs_value(int value)
+  66          {
+  67   1          return value < 0 ? -value : value;
+  68   1      }
+  69          
+  70          
+  71          /* ===== 平滑 ===== */
+  72          static int slew_toward(int current, int target, int step)
+  73          {
+  74   1          if (target > current + step)
+  75   1              return current + step;
+  76   1      
+  77   1          if (target < current - step)
+  78   1              return current - step;
+  79   1      
+  80   1          return target;
+  81   1      }
+  82          
+  83          
+  84          /* ===== 限制纠偏 ===== */
+  85          static int limit_correction(int value)
+  86          {
+  87   1          if (value > MAX_CORRECTION)
+  88   1              value = MAX_CORRECTION;
+  89   1      
+  90   1          if (value < -MAX_CORRECTION)
+  91   1              value = -MAX_CORRECTION;
+  92   1      
+  93   1          return value;
+  94   1      }
+  95          
+  96          
+  97          /* ===== 初始化 ===== */
+  98          void control_init(void)
+  99          {
+ 100   1          filtered_position = 0;
+ 101   1          previous_position = 0;
+ 102   1          applied_correction = 0;
+ 103   1      
+ 104   1          current_left_speed = 0;
+ 105   1          current_right_speed = 0;
+ 106   1      
+ 107   1          last_side = 0;
+ 108   1          last_clean_position = 0;
+ 109   1      
+ 110   1          filter_ready = 0;
+ 111   1          lost_count = 0;
+ 112   1          searching = 0;
+ 113   1      
+ 114   1          y_turn_timer = 0;
+ 115   1          y_follow_timer = 0;
+ 116   1      
+C51 COMPILER V9.54   CONTROL                                                               12/22/2026 16:58:55 PAGE 3   
+
+ 117   1          motor_stop();
+ 118   1      }
+ 119          
+ 120          
+ 121          /* ===== 主控制 ===== */
+ 122          void control_run(void)
+ 123          {
+ 124   1          unsigned char sensor_value;
+ 125   1      
+ 126   1          int position;
+ 127   1          int abs_position;
+ 128   1          int derivative;
+ 129   1      
+ 130   1          int base_speed;
+ 131   1          int target_correction;
+ 132   1      
+ 133   1          int left_target;
+ 134   1          int right_target;
+ 135   1      
+ 136   1          unsigned char i;
+ 137   1          unsigned char groups;
+ 138   1          unsigned char black_count;
+ 139   1          unsigned char in_block;
+ 140   1      
+ 141   1          sensor_value = sensor_read();
+ 142   1      
+ 143   1          /* 左转进左支后的保护期：右侧主线还在视野里就屏蔽它，只跟左支 */
+ 144   1          if (y_follow_timer > 0)
+ 145   1          {
+ 146   2              if ((sensor_value & 0x03) == 0)
+ 147   2              {
+ 148   3                  y_follow_timer = 0;
+ 149   3              }
+ 150   2              else if ((sensor_value & 0x3C) != 0)
+ 151   2              {
+ 152   3                  sensor_value &= ~0x03;
+ 153   3                  y_follow_timer--;
+ 154   3              }
+ 155   2              else
+ 156   2              {
+ 157   3                  y_follow_timer = 0;
+ 158   3              }
+ 159   2          }
+ 160   1      
+ 161   1          /* ===== 丢线保护 ===== */
+ 162   1          if (!sensor_position(sensor_value, &position))
+ 163   1          {
+ 164   2              if (lost_count < 255)
+ 165   2                  lost_count++;
+ 166   2      
+ 167   2              y_turn_timer = 0;
+ 168   2              y_follow_timer = 0;
+ 169   2      
+ 170   2              if (lost_count <= LOST_HOLD_COUNT)
+ 171   2              {
+ 172   3                  motor_run(current_left_speed,
+ 173   3                            current_right_speed);
+ 174   3                  return;
+ 175   3              }
+ 176   2      
+ 177   2              searching = 1;
+ 178   2      
+C51 COMPILER V9.54   CONTROL                                                               12/22/2026 16:58:55 PAGE 4   
+
+ 179   2              /* 上电从未找到线，或搜索超时：刹车 */
+ 180   2              if (!filter_ready || lost_count > LOST_SEARCH_LIMIT)
+ 181   2              {
+ 182   3                  motor_stop();
+ 183   3      
+ 184   3                  current_left_speed = 0;
+ 185   3                  current_right_speed = 0;
+ 186   3      
+ 187   3                  return;
+ 188   3              }
+ 189   2      
+ 190   2              /* 居中丢线：先慢速直行冲过断线；超时后改为原地转找线 */
+ 191   2              if (lost_count <= LOST_FORWARD_LIMIT &&
+ 192   2                  filtered_position >= -120 &&
+ 193   2                  filtered_position <= 120)
+ 194   2              {
+ 195   3                  current_left_speed =
+ 196   3                      slew_toward(current_left_speed,
+ 197   3                                  LOST_FORWARD_SPEED, MOTOR_SLEW);
+ 198   3      
+ 199   3                  current_right_speed =
+ 200   3                      slew_toward(current_right_speed,
+ 201   3                                  LOST_FORWARD_SPEED, MOTOR_SLEW);
+ 202   3              }
+ 203   2              else
+ 204   2              {
+ 205   3                  signed char dir;
+ 206   3      
+ 207   3                  if (filtered_position < -120)
+ 208   3                      dir = -1;
+ 209   3                  else if (filtered_position > 120)
+ 210   3                      dir = 1;
+ 211   3                  else if (last_clean_position < -120)
+ 212   3                      dir = -1;
+ 213   3                  else if (last_clean_position > 120)
+ 214   3                      dir = 1;
+ 215   3                  else
+ 216   3                      dir = last_side;
+ 217   3      
+ 218   3                  if (dir == 0)
+ 219   3                      dir = 1;
+ 220   3      
+ 221   3                  if (dir < 0)
+ 222   3                  {
+ 223   4                      current_left_speed =
+ 224   4                          slew_toward(current_left_speed,
+ 225   4                                      SEARCH_INNER, MOTOR_SLEW);
+ 226   4      
+ 227   4                      current_right_speed =
+ 228   4                          slew_toward(current_right_speed,
+ 229   4                                      SEARCH_OUTER, MOTOR_SLEW);
+ 230   4                  }
+ 231   3                  else
+ 232   3                  {
+ 233   4                      current_left_speed =
+ 234   4                          slew_toward(current_left_speed,
+ 235   4                                      SEARCH_OUTER, MOTOR_SLEW);
+ 236   4      
+ 237   4                      current_right_speed =
+ 238   4                          slew_toward(current_right_speed,
+ 239   4                                      SEARCH_INNER, MOTOR_SLEW);
+ 240   4                  }
+C51 COMPILER V9.54   CONTROL                                                               12/22/2026 16:58:55 PAGE 5   
+
+ 241   3              }
+ 242   2      
+ 243   2              motor_run(current_left_speed,
+ 244   2                        current_right_speed);
+ 245   2              return;
+ 246   2          }
+ 247   1      
+ 248   1          /* ===== 找回黑线 ===== */
+ 249   1          lost_count = 0;
+ 250   1      
+ 251   1          /* ===== 统计黑线特征（Y 字判定用） ===== */
+ 252   1          groups = 0;
+ 253   1          black_count = 0;
+ 254   1          in_block = 0;
+ 255   1      
+ 256   1          for (i = 0; i < 6; i++)
+ 257   1          {
+ 258   2              if (sensor_value & (1 << i))
+ 259   2              {
+ 260   3                  if (!in_block)
+ 261   3                  {
+ 262   4                      groups++;
+ 263   4                      in_block = 1;
+ 264   4                  }
+ 265   3      
+ 266   3                  black_count++;
+ 267   3              }
+ 268   2              else
+ 269   2              {
+ 270   3                  in_block = 0;
+ 271   3              }
+ 272   2          }
+ 273   1      
+ 274   1          /* ===== Y 字左支：直道居中、左侧多出支线、右侧干净 → 左转进入 ===== */
+ 275   1          if (y_turn_timer == 0 &&
+ 276   1              (black_count >= 4 || groups >= 2) &&
+ 277   1              (sensor_value & 0x30) != 0 &&
+ 278   1              (sensor_value & 0x03) == 0 &&
+ 279   1              abs_value(last_clean_position) <= 150 &&
+ 280   1              abs_value(filtered_position) <= 180 &&
+ 281   1              abs_value(applied_correction) <= 12)
+ 282   1          {
+ 283   2              y_turn_timer = Y_TURN_TIME;
+ 284   2              y_follow_timer = 0;
+ 285   2          }
+ 286   1      
+ 287   1          /* 只有正常单线时才更新基准位置 */
+ 288   1          if (black_count <= 2 && groups <= 1)
+ 289   1              last_clean_position = position;
+ 290   1      
+ 291   1          if (!filter_ready || searching)
+ 292   1          {
+ 293   2              filtered_position = position;
+ 294   2              previous_position = position;
+ 295   2              applied_correction = 0;
+ 296   2      
+ 297   2              derivative = 0;
+ 298   2      
+ 299   2              filter_ready = 1;
+ 300   2              searching = 0;
+ 301   2          }
+ 302   1          else
+C51 COMPILER V9.54   CONTROL                                                               12/22/2026 16:58:55 PAGE 6   
+
+ 303   1          {
+ 304   2              previous_position = filtered_position;
+ 305   2      
+ 306   2              filtered_position =
+ 307   2                  (filtered_position + position * 3) / 4;
+ 308   2      
+ 309   2              derivative =
+ 310   2                  filtered_position - previous_position;
+ 311   2          }
+ 312   1      
+ 313   1          abs_position = abs_value(filtered_position);
+ 314   1      
+ 315   1          /* ===== Y 字左转：转到左支回到中间，或超时退出 ===== */
+ 316   1          if (y_turn_timer > 0)
+ 317   1          {
+ 318   2              if (y_turn_timer <= Y_TURN_TIME - Y_TURN_MIN &&
+ 319   2                  (sensor_value & 0x30) == 0 &&
+ 320   2                  (sensor_value & 0x0C) != 0)
+ 321   2              {
+ 322   3                  y_turn_timer = 0;
+ 323   3                  y_follow_timer = Y_FOLLOW_TIME;
+ 324   3                  searching = 1;
+ 325   3              }
+ 326   2              else
+ 327   2              {
+ 328   3                  y_turn_timer--;
+ 329   3      
+ 330   3                  current_left_speed =
+ 331   3                      slew_toward(current_left_speed,
+ 332   3                                  Y_TURN_INNER, MOTOR_SLEW);
+ 333   3      
+ 334   3                  current_right_speed =
+ 335   3                      slew_toward(current_right_speed,
+ 336   3                                  Y_TURN_OUTER, MOTOR_SLEW);
+ 337   3      
+ 338   3                  motor_run(current_left_speed,
+ 339   3                            current_right_speed);
+ 340   3                  return;
+ 341   3              }
+ 342   2          }
+ 343   1      
+ 344   1          /* 记录最后偏侧，丢线且居中时用来决定转向 */
+ 345   1          if (filtered_position < -60)
+ 346   1              last_side = -1;
+ 347   1          else if (filtered_position > 60)
+ 348   1              last_side = 1;
+ 349   1      
+ 350   1          /* ===== 提前降速 ===== */
+ 351   1          if (abs_position >= SHARP_THRESHOLD)
+ 352   1              base_speed = SHARP_SPEED;
+ 353   1          else if (abs_position >= CURVE_THRESHOLD)
+ 354   1              base_speed = CURVE_SPEED;
+ 355   1          else
+ 356   1              base_speed = BASE_SPEED;
+ 357   1      
+ 358   1          /* ===== PD ===== */
+ 359   1          target_correction =
+ 360   1              (filtered_position * KP +
+ 361   1               derivative * KD) / 100;
+ 362   1      
+ 363   1          target_correction =
+ 364   1              limit_correction(target_correction);
+C51 COMPILER V9.54   CONTROL                                                               12/22/2026 16:58:55 PAGE 7   
+
+ 365   1      
+ 366   1          /* 小误差不追逐 */
+ 367   1          if (abs_position <= 25)
+ 368   1              target_correction = 0;
+ 369   1      
+ 370   1          applied_correction =
+ 371   1              slew_toward(applied_correction,
+ 372   1                          target_correction,
+ 373   1                          CORRECTION_SLEW);
+ 374   1      
+ 375   1          /* ===== 左右轮差速 ===== */
+ 376   1          left_target =
+ 377   1              base_speed + applied_correction;
+ 378   1      
+ 379   1          right_target =
+ 380   1              base_speed - applied_correction;
+ 381   1      
+ 382   1          if (left_target < MIN_SPEED)
+ 383   1              left_target = MIN_SPEED;
+ 384   1      
+ 385   1          if (right_target < MIN_SPEED)
+ 386   1              right_target = MIN_SPEED;
+ 387   1      
+ 388   1          if (left_target > MAX_SPEED)
+ 389   1              left_target = MAX_SPEED;
+ 390   1      
+ 391   1          if (right_target > MAX_SPEED)
+ 392   1              right_target = MAX_SPEED;
+ 393   1      
+ 394   1          /* ===== 输出 ===== */
+ 395   1          current_left_speed =
+ 396   1              slew_toward(current_left_speed,
+ 397   1                          left_target,
+ 398   1                          MOTOR_SLEW);
+ 399   1      
+ 400   1          current_right_speed =
+ 401   1              slew_toward(current_right_speed,
+ 402   1                          right_target,
+ 403   1                          MOTOR_SLEW);
+ 404   1      
+ 405   1          motor_run(current_left_speed,
+ 406   1                    current_right_speed);
+ 407   1      }
+
+
+MODULE INFORMATION:   STATIC OVERLAYABLE
+   CODE SIZE        =   1042    ----
+   CONSTANT SIZE    =   ----    ----
+   XDATA SIZE       =   ----    ----
+   PDATA SIZE       =   ----    ----
+   DATA SIZE        =     18      13
+   IDATA SIZE       =   ----    ----
+   BIT SIZE         =   ----    ----
+END OF MODULE INFORMATION.
+
+
+C51 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)

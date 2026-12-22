@@ -1,0 +1,7 @@
+".\Objects\main.obj",
+".\Objects\motor.obj",
+".\Objects\timer.obj",
+".\Objects\control.obj",
+".\Objects\sensor.obj" 
+TO ".\Objects\Project" 
+PRINT(".\Listings\Project.m51") RAMSIZE(256) 

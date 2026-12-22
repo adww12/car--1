@@ -1,0 +1,87 @@
+C51 COMPILER V9.54   TIMER                                                                 12/22/2026 15:44:35 PAGE 1   
+
+
+C51 COMPILER V9.54, COMPILATION OF MODULE TIMER
+OBJECT MODULE PLACED IN .\Objects\timer.obj
+COMPILER INVOKED BY: C:\Keil_v5\C51\BIN\C51.EXE timer.c OPTIMIZE(8,SPEED) BROWSE DEBUG OBJECTEXTEND PRINT(.\Listings\tim
+                    -er.lst) TABS(2) OBJECT(.\Objects\timer.obj)
+
+line level    source
+
+   1          #include <REG52.H>
+   2          #include "timer.h"
+   3          
+   4          sbit PWMA = P1^6;
+   5          sbit PWMB = P1^0;
+   6          
+   7          #define T0_RELOAD_H 0xFF
+   8          #define T0_RELOAD_L 0xA4
+   9          
+  10          #define PWM_STEPS 100
+  11          
+  12          volatile unsigned char pwm_tick = 0;
+  13          volatile unsigned char left_duty = 0;
+  14          volatile unsigned char right_duty = 0;
+  15          
+  16          void pwm_set_duty(unsigned char left,
+  17                            unsigned char right)
+  18          {
+  19   1          if (left > 100) left = 100;
+  20   1          if (right > 100) right = 100;
+  21   1      
+  22   1          left_duty = left;
+  23   1          right_duty = right;
+  24   1      }
+  25          
+  26          unsigned char pwm_get_left(void)
+  27          {
+  28   1          return left_duty;
+  29   1      }
+  30          
+  31          unsigned char pwm_get_right(void)
+  32          {
+  33   1          return right_duty;
+  34   1      }
+  35          
+  36          void timer0_init(void)
+  37          {
+  38   1          TMOD &= 0xF0;
+  39   1          TMOD |= 0x01;
+  40   1      
+  41   1          TH0 = T0_RELOAD_H;
+  42   1          TL0 = T0_RELOAD_L;
+  43   1      
+  44   1          ET0 = 1;
+  45   1          EA = 1;
+  46   1          TR0 = 1;
+  47   1      }
+  48          
+  49          void timer0_isr(void) interrupt 1
+  50          {
+  51   1          TH0 = T0_RELOAD_H;
+  52   1          TL0 = T0_RELOAD_L;
+  53   1      
+  54   1          pwm_tick++;
+C51 COMPILER V9.54   TIMER                                                                 12/22/2026 15:44:35 PAGE 2   
+
+  55   1      
+  56   1          if (pwm_tick >= PWM_STEPS)
+  57   1              pwm_tick = 0;
+  58   1      
+  59   1          PWMA = (pwm_tick < left_duty);
+  60   1          PWMB = (pwm_tick < right_duty);
+  61   1      }
+
+
+MODULE INFORMATION:   STATIC OVERLAYABLE
+   CODE SIZE        =    106    ----
+   CONSTANT SIZE    =   ----    ----
+   XDATA SIZE       =   ----    ----
+   PDATA SIZE       =   ----    ----
+   DATA SIZE        =      3    ----
+   IDATA SIZE       =   ----    ----
+   BIT SIZE         =   ----    ----
+END OF MODULE INFORMATION.
+
+
+C51 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)
