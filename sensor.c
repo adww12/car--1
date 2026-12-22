@@ -23,6 +23,35 @@ static unsigned char history[6];
 /* 上电后的采样计数，前两拍直接透传原始值 */
 static unsigned char sample_count = 0;
 
+/*
+ * 上电前 5 秒屏蔽 P2.2~P2.0。
+ * 11.0592 MHz、标准 12T 定时器下，Timer0 中断周期约 99.826 us。
+ */
+#define SENSOR_MASK_ONE_SECOND_TICKS 10017
+#define SENSOR_MASK_SECONDS              5
+
+static volatile unsigned char mask_right_sensors = 1;
+static unsigned int mask_elapsed_ticks = 0;
+static unsigned char mask_seconds_left = SENSOR_MASK_SECONDS;
+
+/* 此函数只由 Timer0 中断调用。 */
+void sensor_timer_tick(void)
+{
+    if (mask_seconds_left > 0)
+    {
+        mask_elapsed_ticks++;
+
+        if (mask_elapsed_ticks >= SENSOR_MASK_ONE_SECOND_TICKS)
+        {
+            mask_elapsed_ticks = 0;
+            mask_seconds_left--;
+
+            if (mask_seconds_left == 0)
+                mask_right_sensors = 0;
+        }
+    }
+}
+
 /* 初始化 */
 void sensor_init(void)
 {
@@ -36,6 +65,9 @@ void sensor_init(void)
     }
 
     sample_count = 0;
+    mask_right_sensors = 1;
+    mask_elapsed_ticks = 0;
+    mask_seconds_left = SENSOR_MASK_SECONDS;
 }
 
 /* 判断三次采样是否至少两次为黑线 */
@@ -67,6 +99,10 @@ unsigned char sensor_read(void)
     if (S3 == BLACK_LEVEL) raw |= 0x08;
     if (S4 == BLACK_LEVEL) raw |= 0x10;
     if (S5 == BLACK_LEVEL) raw |= 0x20;
+
+    /* 屏蔽期间仅保留 P2.5、P2.4、P2.3，电机控制照常运行。 */
+    if (mask_right_sensors)
+        raw &= 0x38;
 
     if (sample_count < 3)
         sample_count++;

@@ -1,5 +1,6 @@
 #include <REG52.H>
 #include "timer.h"
+#include "sensor.h"
 
 sbit PWMA = P1^6;
 sbit PWMB = P1^0;
@@ -9,7 +10,8 @@ sbit PWMB = P1^0;
 
 #define PWM_STEPS 100
 
-#define PWM_TIMEOUT_TICKS 2000
+/* 11.0592 MHz、12T 下约 200 ms：2004 * 99.826 us。 */
+#define PWM_TIMEOUT_TICKS 2004
 
 volatile unsigned char pwm_tick = 0;
 volatile unsigned char left_duty = 0;
@@ -85,6 +87,8 @@ void timer0_isr(void) interrupt 1
 {
     TH0 = T0_RELOAD_H;
     TL0 = T0_RELOAD_L;
+
+    sensor_timer_tick();
 
     /* 主循环约 200 ms 没有刷新输出，就锁存关闭 PWM。 */
     if (!pwm_timed_out)
